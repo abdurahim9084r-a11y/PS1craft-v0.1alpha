@@ -1,0 +1,91 @@
+name: Build PS1 BIN/CUE
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build git curl unzip
+
+      - name: Install PSn00bSDK (if available via release)
+        run: |
+          mkdir -p /opt/psn00bsdk
+          # Попытка скачать свежий релиз PSn00bSDK (если в вашем Makefile нужен другой SDK, этот шаг можно адаптировать)
+          curl -sL https://api.github.com/repos/Lameguy64/PSn00bSDK/releases/latest \
+            | grep -o '"browser_download_url": *"[^"]*linux[^"]*"' \
+            | head -n 1 \
+            | cut -d'"' -f4 \
+            | xargs -r -I{} curl -sL "{}" -o /tmp/psn00bsdk.tar.gz || true
+          if [ -f /tmp/psn00bsdk.tar.gz ] && [ -s /tmp/psn00bsdk.tar.gz ]; then
+            tar -xf /tmp/psn00bsdk.tar.gz -C /opt/psn00bsdk --strip-components=1 || true
+          fi
+
+      - name: Build mkpsxiso
+        run: |
+          git clone --depth 1 https://github.com/Lameguy64/mkpsxiso.git /tmp/mkpsxiso
+          cmake -S /tmp/mkpsxiso -B /tmp/mkpsxiso/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/mkpsxiso/build -j$(nproc)
+
+      - name: Compile project
+        env:
+          PSN00BSDK_LIBS: /opt/psn00bsdk
+          PATH: /opt/psn00bsdk/bin:/usr/local/bin:${PATH}
+        run: |
+          cd PS1craft-v0.1alpha
+          make || true
+          find . -maxdepth 3 \( -name "*.exe" -o -name "*.ps-exe" -o -name "*.elf" \) -print
+
+      - name: Create SYSTEM.CNF and iso.xml
+        run: |
+          mkdir -p /tmp/cd_root
+          EXE_FILE=$(find PS1craft-v0.1alpha -maxdepth 3 \( -name "*.exe" -o -name "*.ps-exe" \) | head -n 1)
+          if [ -z "$EXE_FILE" ]; then
+            echo "EXE не найден — проверьте логи компиляции выше"
+            exit 1
+          fi
+          cp "$EXE_FILE" /tmp/cd_root/PS1CRAFT.EXE
+          if [ -d PS1craft-v0.1alpha/data ]; then
+            cp -r PS1craft-v0.1alpha/data /tmp/cd_root/DATA
+          fi
+
+          cat << 'EOF' > /tmp/cd_root/SYSTEM.CNF
+          BOOT=cdrom:\PS1CRAFT.EXE;1
+          TCB=4
+          EVENT=10
+          STACK=801FFFF0
+          EOF
+
+          cat << 'EOF' > /tmp/iso.xml
+          <?xml version="1.0" encoding="UTF-8"?>
+          <iso_project image_name="ps1craft.bin" cue_sheet="ps1craft.cue">
+            <track type="data">
+              <identifiers system="PLAYSTATION" application="PLAYSTATION" volume="PS1CRAFT" volume_set="PS1CRAFT" publisher="HOMEBREW"/>
+              <license/>
+              <directory_tree>
+                <file name="SYSTEM.CNF" type="data" source="/tmp/cd_root/SYSTEM.CNF"/>
+                <file name="PS1CRAFT.EXE" type="data" source="/tmp/cd_root/PS1CRAFT.EXE"/>
+              </directory_tree>
+            </track>
+          </iso_project>
+          EOF
+
+          /tmp/mkpsxiso/build/mkpsxiso /tmp/iso.xml -o ps1craft.bin -c ps1craft.cue
+
+      - name: Upload BIN/CUE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps1craft-bin-cue
+          path: |
+            ps1craft.bin
+            ps1craft.cue
