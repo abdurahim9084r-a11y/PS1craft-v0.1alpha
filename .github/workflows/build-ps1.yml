@@ -1,0 +1,99 @@
+name: Build PS1 BIN/CUE
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Check project files
+        run: |
+          ls -la
+          test -f Makefile || (echo "Makefile не найден в корне репозитория" && exit 1)
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          DEBIAN_FRONTEND=noninteractive sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build git curl unzip ca-certificates
+
+      - name: Install PSn00bSDK
+        run: |
+          mkdir -p /opt/psn00bsdk
+          ASSET_URL=$(curl -sL https://api.github.com/repos/Lameguy64/PSn00bSDK/releases/latest \
+            | grep -oE 'https://[^"]*(linux|ubuntu|x86_64)[^"]*\.(tar\.(gz|xz)|zip)' \
+            | head -n 1 || true)
+          if [ -z "$ASSET_URL" ]; then
+            echo "Не удалось найти Linux-архив PSn00bSDK в последнем релизе"
+            exit 1
+          fi
+          curl -fsSL "$ASSET_URL" -o /tmp/psn00bsdk.pkg
+          case "$ASSET_URL" in
+            *.zip) unzip -q /tmp/psn00bsdk.pkg -d /opt/psn00bsdk ;;
+            *) tar -xf /tmp/psn00bsdk.pkg -C /opt/psn00bsdk ;;
+          esac
+
+      - name: Build mkpsxiso
+        run: |
+          git clone --depth 1 --recurse-submodules https://github.com/Lameguy64/mkpsxiso.git /tmp/mkpsxiso
+          cmake -S /tmp/mkpsxiso -B /tmp/mkpsxiso/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/mkpsxiso/build -j$(nproc)
+
+      - name: Compile project
+        env:
+          PSN00BSDK_LIBS: /opt/psn00bsdk
+          PSN00BSDK_PATH: /opt/psn00bsdk
+          PATH: /opt/psn00bsdk/bin:/usr/local/bin:${PATH}
+        run: |
+          make -j$(nproc)
+          find . -maxdepth 3 \( -iname "*.exe" -o -iname "*.ps-exe" -o -iname "*.elf" \) -print
+
+      - name: Pack BIN/CUE
+        run: |
+          mkdir -p /tmp/cd_root
+          EXE_FILE=$(find . -maxdepth 3 \( -iname "*.exe" -o -iname "*.ps-exe" \) | head -n 1)
+          test -n "$EXE_FILE" || (echo "Исполняемый файл PS1 (.exe/.ps-exe) не найден" && exit 1)
+
+          cp "$EXE_FILE" /tmp/cd_root/PS1CRAFT.EXE
+          if [ -d data ]; then
+            mkdir -p /tmp/cd_root/DATA
+            cp -r data/. /tmp/cd_root/DATA/
+          fi
+
+          cat << 'EOF' > /tmp/cd_root/SYSTEM.CNF
+          BOOT=cdrom:\PS1CRAFT.EXE;1
+          TCB=4
+          EVENT=10
+          STACK=801FFFF0
+          EOF
+
+          cat << 'EOF' > /tmp/iso.xml
+          <?xml version="1.0" encoding="UTF-8"?>
+          <iso_project image_name="ps1craft.bin" cue_sheet="ps1craft.cue">
+            <track type="data">
+              <identifiers system="PLAYSTATION" application="PLAYSTATION" volume="PS1CRAFT" volume_set="PS1CRAFT" publisher="HOMEBREW"/>
+              <directory_tree>
+                <file name="SYSTEM.CNF" type="data" source="/tmp/cd_root/SYSTEM.CNF"/>
+                <file name="PS1CRAFT.EXE" type="data" source="/tmp/cd_root/PS1CRAFT.EXE"/>
+              </directory_tree>
+            </track>
+          </iso_project>
+          EOF
+
+          /tmp/mkpsxiso/build/mkpsxiso /tmp/iso.xml -o ps1craft.bin -c ps1craft.cue
+          ls -lh ps1craft.bin ps1craft.cue
+
+      - name: Upload BIN/CUE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps1craft-bin-cue
+          path: |
+            ps1craft.bin
+            ps1craft.cue
