@@ -1,0 +1,115 @@
+name: Build PS1 BIN/CUE
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    container:
+      image: ghcr.io/lameguy64/psn00bsdk:latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Check build tools
+        shell: bash
+        run: |
+          set -e
+          echo "Checking PS1 build environment..."
+
+          for tool in make mkpsxiso elf2x; do
+            command -v "$tool" || {
+              echo "ERROR: $tool not found"
+              exit 1
+            }
+          done
+
+          command -v mipsel-none-elf-gcc
+
+          echo "All required tools found!"
+
+      - name: Check project files
+        run: |
+          set -e
+          ls -la
+          test -f main.c
+          test -f ps1craft_survival.c
+          test -f data_loader.c
+          test -d data
+
+      - name: Compile PS1 EXE
+        shell: bash
+        run: |
+          set -e
+
+          GCC=$(command -v mipsel-none-elf-gcc)
+          SDK_DIR=$(dirname "$(dirname "$GCC")")
+
+          export PSN00BSDK_PATHS="$SDK_DIR"
+
+          if [ -f Makefile ]; then
+            make clean || true
+            make
+          else
+            "$GCC" \
+              -O2 \
+              -I. \
+              -I"$SDK_DIR/include/libpsn00b" \
+              main.c \
+              ps1craft_survival.c \
+              data_loader.c \
+              -L"$SDK_DIR/lib/libpsn00b" \
+              -lpsxgpu \
+              -lpsxgte \
+              -lpsxpad \
+              -lpsxcd \
+              -lpsxapi \
+              -lpsxetc \
+              -lc \
+              -lgcc \
+              -T"$SDK_DIR/lib/libpsn00b/ldscripts/exe.ld" \
+              -o PS1CRAFT.elf
+          fi
+
+          if [ ! -f PS1CRAFT.exe ]; then
+            elf2x -q PS1CRAFT.elf PS1CRAFT.exe
+          fi
+
+          test -f PS1CRAFT.exe
+
+      - name: Create SYSTEM.CNF
+        run: |
+          printf 'BOOT = cdrom:\\PS1CRAFT.EXE;1\r\nTCB = 4\r\nEVENT = 10\r\nSTACK = 801FFFF0\r\n' > SYSTEM.CNF
+
+      - name: Create BIN/CUE
+        run: |
+          cat > ps1craft.xml << 'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <iso_project image_name="ps1craft.bin" cue_sheet="ps1craft.cue">
+            <track type="data">
+              <directory_tree>
+                <file name="SYSTEM.CNF" type="data" source="SYSTEM.CNF"/>
+                <file name="PS1CRAFT.EXE" type="data" source="PS1CRAFT.exe"/>
+                <dir name="DATA" source="data"/>
+              </directory_tree>
+            </track>
+          </iso_project>
+          EOF
+
+          mkpsxiso -y ps1craft.xml
+
+          test -f ps1craft.bin
+          test -f ps1craft.cue
+
+      - name: Upload BIN/CUE
+        uses: actions/upload-artifact@v4
+        with:
+          name: PS1CRAFT-BIN-CUE
+          path: |
+            ps1craft.bin
+            ps1craft.cue
