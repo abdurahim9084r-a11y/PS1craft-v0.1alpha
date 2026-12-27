@@ -1,0 +1,67 @@
+name: Build PS1 BIN/CUE
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build git wget unzip tinyxml2 libtinyxml2-dev
+
+      - name: Install PSn00bSDK
+        run: |
+          wget -q https://github.com -O sdk.zip
+          sudo mkdir -p /opt/psn00bsdk
+          sudo unzip -q sdk.zip -d /opt/psn00bsdk
+          rm sdk.zip
+
+      - name: Build mkpsxiso
+        run: |
+          git clone --recursive https://github.com /tmp/mkpsxiso
+          cmake -S /tmp/mkpsxiso -B /tmp/mkpsxiso/build -G Ninja
+          cmake --build /tmp/mkpsxiso/build
+          sudo cmake --install /tmp/mkpsxiso/build
+
+      - name: Compile project
+        run: |
+          export PSN00BSDK_PATHS="/opt/psn00bsdk"
+          export PATH="/opt/psn00bsdk/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+          make -j$(nproc)
+
+      - name: Pack BIN/CUE
+        run: |
+          if [ ! -f SYSTEM.CNF ]; then
+            printf "BOOT = cdrom:\\PS1CRAFT.EXE;1\r\nTCB = 4\r\nEVENT = 10\r\nSTACK = 801FFFF0\r\n" > SYSTEM.CNF
+          fi
+          if [ ! -f ps1craft.xml ]; then
+            cat << 'EOF' > ps1craft.xml
+          <?xml version="1.0" encoding="UTF-8"?>
+          <iso_project image_name="ps1craft.bin" cue_sheet="ps1craft.cue">
+            <track type="data">
+              <directory_tree>
+                <file name="SYSTEM.CNF" type="data" source="SYSTEM.CNF"/>
+                <file name="PS1CRAFT.EXE" type="data" source="PS1CRAFT.exe"/>
+                <dir name="DATA" source="data"/>
+              </directory_tree>
+            </track>
+          </iso_project>
+          EOF
+          fi
+          mkpsxiso -y ps1craft.xml
+
+      - name: Upload BIN/CUE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps1craft-bin-cue
+          path: |
+            ps1craft.bin
+            ps1craft.cue
