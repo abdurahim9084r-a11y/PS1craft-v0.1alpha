@@ -1,0 +1,46 @@
+name: Build PS1 BIN/CUE
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/lameguy64/psn00bsdk:latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Compile PSX-EXE
+        run: |
+          SDK_DIR=$(dirname $(dirname $(which mipsel-none-elf-gcc)))
+          export PSN00BSDK_PATHS="$SDK_DIR"
+          make -C . PSN00BSDK_PATHS="$SDK_DIR" || mipsel-none-elf-gcc -O2 -I. -I"$SDK_DIR/include/libpsn00b" main.c ps1craft_survival.c data_loader.c -L"$SDK_DIR/lib/libpsn00b" -lpsxgpu -lpsxgte -lpsxpad -lpsxcd -lpsxapi -lpsxetc -lc -lgcc -T"$SDK_DIR/lib/libpsn00b/ldscripts/exe.ld" -o PS1CRAFT.elf && elf2x -q PS1CRAFT.elf PS1CRAFT.exe
+
+      - name: Pack BIN/CUE
+        run: |
+          printf "BOOT = cdrom:\\PS1CRAFT.EXE;1\r\nTCB = 4\r\nEVENT = 10\r\nSTACK = 801FFFF0\r\n" > SYSTEM.CNF
+          cat << 'EOF' > ps1craft.xml
+          <?xml version="1.0" encoding="UTF-8"?>
+          <iso_project image_name="ps1craft.bin" cue_sheet="ps1craft.cue">
+            <track type="data">
+              <directory_tree>
+                <file name="SYSTEM.CNF" type="data" source="SYSTEM.CNF"/>
+                <file name="PS1CRAFT.EXE" type="data" source="PS1CRAFT.exe"/>
+                <dir name="DATA" source="data"/>
+              </directory_tree>
+            </track>
+          </iso_project>
+          EOF
+          mkpsxiso -y ps1craft.xml
+
+      - name: Upload BIN/CUE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps1craft-bin-cue
+          path: |
+            ps1craft.bin
+            ps1craft.cue
